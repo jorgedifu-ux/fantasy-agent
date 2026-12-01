@@ -539,3 +539,9 @@ mejor que venderlos antes; subir la cláusula solo compensaría con subidas muy 
 - **Cambios** (`autopilot.momentum_premium`, `plan_investments*`, `INVEST_PLAYER_WEALTH_SHARE`): tope por jugador = 25% del patrimonio (antes 40% del presupuesto de inversión); prima de la puja según el momentum (≥3%/día hasta +12%, ≥2% +10%, ≥1,5% +8%, ≥1% +5%), sin pasar de lo que pagan los rivales (p75) ni de la subida esperada −8%; si la puja sale del crédito, la prima se limita a ~1,6% por día que quede hasta `DELEVER_H` (72 h antes de la jornada). Replay del 13/11 20:54: antes ningún plan; ahora pujaría por Aubameyang (67,7M).
 - **Sin cambiar**: el crédito sigue abierto hasta 7 días antes de la jornada (límite real del juego: 20% del valor de la plantilla) y se devuelve desde 72 h antes.
 
+## Puntos primero (1/12/2026)
+- **Situación**: 279M en caja (48% del patrimonio), plantilla de 12, portería con dos suplentes de 0,5 pts (A. Fortuño vendido el 25/11 a ×1,09 por «clausulable»), once esperado 49,9 contra 68,6 de Josinho. El planificador valoraba un punto en 0,3M durante 3 jornadas y rechazaba primas.
+- **Datos de clausulazos** (`exposure_log`, 7–30/11, jugadores de media ≥5): cláusula ≤×1,03 → clausulado el **31,8%** de los días (22 días-jugador, muestra pequeña); ×1,12–1,30 → 1,1% (91); >×1,30 → 0% (53). Pujas ganadas ≥10M desde octubre: Josinho p90 ×1,12; Pep p90 ×1,165.
+- **Modo puntos** (`points_mode`: caja ≥50M y ≥15% del patrimonio): ficha lo que mejore el once ≥1 pt, de más a menos puntos por euro, cláusulas hasta ×1,35 y pujas por mejoras ≥2 pts hasta ×1,15; deja 30M sin gastar.
+- **Siempre** (con o sin modo puntos): un titular (pérdida ≥1 pt) no se vende salvo oferta ≥×1,12 o lesión; si su cláusula está <×1,15 y se abre en ≤3 días o está abierta, se sube a ×1,25 (cuesta la mitad de la subida).
+

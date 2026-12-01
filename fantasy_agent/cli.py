@@ -578,10 +578,8 @@ def _points_mode(world) -> bool:
 
 
 def _protect_xi(store: Store, api: FantasyAPI, world) -> list[str]:
-    """En modo puntos, sube a ×1,25 la cláusula de los titulares que están (o van a estar en ≤3 días) clausulables a bajo precio: cuesta la mitad de la subida y
+    """Siempre (tenga o no caja de sobra: si no, al gastarla volvería a vender titulares), sube a ×1,25 la cláusula de los titulares que están (o van a estar en ≤3 días) clausulables a bajo precio: cuesta la mitad de la subida y
     baja el riesgo de clausulazo de ~32% al día a ~1% (datos 7-30/11). Verificado releyendo la plantilla."""
-    if not _points_mode(world):
-        return []
     now = datetime.now(timezone.utc)
     if world.clause_freeze and world.clause_freeze[0] <= now < world.clause_freeze[1]:
         return []
@@ -593,7 +591,7 @@ def _protect_xi(store: Store, api: FantasyAPI, world) -> list[str]:
         if not found or not sl.player_team_id:
             continue
         inc, cost = found
-        if cash - cost < ap.XI_PROTECT_RESERVE or not store.alert_is_new(f"xi_protect:{sl.player.id}:{sl.clause}", ttl_hours=24):
+        if cash - cost < ap.XI_PROTECT_FLOOR or not store.alert_is_new(f"xi_protect:{sl.player.id}:{sl.clause}", ttl_hours=24):
             continue
         name = notify.esc(sl.player.name)
         try:
@@ -607,7 +605,7 @@ def _protect_xi(store: Store, api: FantasyAPI, world) -> list[str]:
             events.append(f"❌ No he podido subir la cláusula de <b>{name}</b>: {notify.esc(str(exc))}")
             continue
         cash -= cost
-        store.log_decision("cláusula", sl.player.name, "subida", f"de {sl.clause / 1e6:.1f}M a {new / 1e6:.1f}M (coste {cost / 1e6:.1f}M): titular expuesto en modo puntos", price=cost)
+        store.log_decision("cláusula", sl.player.name, "subida", f"de {sl.clause / 1e6:.1f}M a {new / 1e6:.1f}M (coste {cost / 1e6:.1f}M): titular expuesto", price=cost)
         events.append(f"🔒 <b>Cláusula subida</b>: {name} a {service.m(new)} (coste {service.m(cost)}). Protegido: a ese precio casi nadie paga.")
     return events
 
@@ -1364,7 +1362,7 @@ def _resolve_offers(store: Store, s, api: FantasyAPI, world) -> list[str]:
                 cost_basis=None if in_siege else paid.get(pid),
                 injured=sl.player.status.lower() in ap.INJURED, clause=sl.clause, reserve_keeper=reserve_keeper,
                 free_slot=free_slot, trend_d1=trend.d1, exit_mode=exit_flag, exit_late=exit_late, held_days=ages.get(pid),
-                rise_per_day=max(0.0, trend.d3) / 3 / 100, shield_left=_shield_left_cached(api, world, now), star_sale=pid in star_sells, keep_starters=_points_mode(world),
+                rise_per_day=max(0.0, trend.d3) / 3 / 100, shield_left=_shield_left_cached(api, world, now), star_sale=pid in star_sells, keep_starters=True,
             )
             if store.alert_is_new(f"dec:{o.id}:{decision}", ttl_hours=36):
                 store.log_decision("oferta", sl.player.name, decision, why, ratio=round(o.money / sl.player.market_value, 3),

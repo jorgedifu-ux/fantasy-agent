@@ -925,7 +925,8 @@ XI_PROTECT_MIN_XPTS = 4.5       # solo a jugadores que puntúan
 XI_PROTECT_TRIGGER = 1.15       # si su cláusula está por debajo de ×1,15…
 XI_PROTECT_RATIO = 1.25         # …se sube a ×1,25. Datos (7-30/11, jugadores con media ≥5): ≤1,03 clausulados el 31,8% de los días; 1,12-1,30 el 1,1%; >1,30 el 0%
 XI_PROTECT_LEAD_H = 72.0        # se paga cuando se abre o está a ≤3 días de abrirse
-XI_PROTECT_RESERVE = 30_000_000
+XI_PROTECT_RESERVE = 30_000_000        # lo que los fichajes dejan sin gastar para poder proteger
+XI_PROTECT_FLOOR = 5_000_000           # caja mínima que queda tras subir una cláusula
 
 
 def xi_protection(slot: SquadSlot, mine: list[Player], form: dict[str, float] | None, now: datetime) -> tuple[int, int] | None:
@@ -1078,7 +1079,7 @@ def offer_decision(
     if keep_starters and loss >= STARTER_LOSS and not injured:
         # Modo puntos: un titular no se vende «por riesgo de clausulazo». Datos (7-30/11): vender a ×1,01 da lo mismo que cobrar la cláusula (×1,00) pero pierde
         # los puntos seguro; se protege subiendo su cláusula (`xi_protection`).
-        why = "modo puntos: con caja de sobra no se vende un titular salvo oferta excepcional (se protege subiendo su cláusula)"
+        why = "un titular no se vende salvo oferta excepcional (se protege subiendo su cláusula)"
         return ("accept", f"{why}: x{ratio:.2f} el valor") if ratio >= POINTS_SELL_MIN else ("hold", f"x{ratio:.2f} el valor, exijo x{POINTS_SELL_MIN:.2f} ({why})")
     stuck = held_days is not None and held_days >= STUCK_DAYS and cost_basis and value < cost_basis and trend_d7 <= 3.0
     if loss < BENCH_LOSS and clause and value and clause / value > ATTRACTIVE_RATIO and ((trend_d7 < 0 and trend_d3 <= 0) or stuck) and not injured:
