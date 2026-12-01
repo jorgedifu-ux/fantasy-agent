@@ -571,6 +571,47 @@ def _log_exposure(store: Store, world) -> None:
     exposure.snapshot(store, world, datetime.now(timezone.utc), _rises(world))
 
 
+def _points_mode(world) -> bool:
+    """Modo puntos (`ap.points_mode`): caja ociosa. El dinero ya no limita; manda sumar puntos y proteger el once."""
+    cash = world.my_cash or 0
+    return ap.points_mode(cash, cash + sum(sl.player.market_value for sl in world.my_slots))
+
+
+def _protect_xi(store: Store, api: FantasyAPI, world) -> list[str]:
+    """En modo puntos, sube a ×1,25 la cláusula de los titulares que están (o van a estar en ≤3 días) clausulables a bajo precio: cuesta la mitad de la subida y
+    baja el riesgo de clausulazo de ~32% al día a ~1% (datos 7-30/11). Verificado releyendo la plantilla."""
+    if not _points_mode(world):
+        return []
+    now = datetime.now(timezone.utc)
+    if world.clause_freeze and world.clause_freeze[0] <= now < world.clause_freeze[1]:
+        return []
+    cash = world.my_cash or 0
+    mine = [sl.player for sl in world.my_slots]
+    events: list[str] = []
+    for sl in sorted(world.my_slots, key=lambda x: -ap.xpts(x.player, world.recent_form)):
+        found = ap.xi_protection(sl, mine, world.recent_form, now)
+        if not found or not sl.player_team_id:
+            continue
+        inc, cost = found
+        if cash - cost < ap.XI_PROTECT_RESERVE or not store.alert_is_new(f"xi_protect:{sl.player.id}:{sl.clause}", ttl_hours=24):
+            continue
+        name = notify.esc(sl.player.name)
+        try:
+            api.increase_buyout_clause(world.league_id, sl.player_team_id, inc)
+            squad = models.parse_squad(api.team(world.league_id, world.my_team_id), world.my_team_id, "")
+            new = next((x.clause for x in squad if x.player_team_id == sl.player_team_id), sl.clause)
+            if new <= sl.clause:
+                raise RuntimeError("la API respondió bien pero la cláusula no subió")
+        except Exception as exc:
+            store.log_decision("cláusula", sl.player.name, "error", str(exc)[:200])
+            events.append(f"❌ No he podido subir la cláusula de <b>{name}</b>: {notify.esc(str(exc))}")
+            continue
+        cash -= cost
+        store.log_decision("cláusula", sl.player.name, "subida", f"de {sl.clause / 1e6:.1f}M a {new / 1e6:.1f}M (coste {cost / 1e6:.1f}M): titular expuesto en modo puntos", price=cost)
+        events.append(f"🔒 <b>Cláusula subida</b>: {name} a {service.m(new)} (coste {service.m(cost)}). Protegido: a ese precio casi nadie paga.")
+    return events
+
+
 def _log_stars(store: Store, world) -> None:
     """Registro en sombra de las estrellas que se podían fichar (ver `stars`). No compra nada."""
     from . import stars
@@ -783,6 +824,9 @@ def _acquire(store: Store, s, api: FantasyAPI, world, extra_reserved: int = 0) -
     now = datetime.now(timezone.utc)
     committed, incoming = _committed_bids(store, world, api)
     budget = int((world.my_cash or 0) * (1 - s.budget_reserve_pct)) - committed - extra_reserved
+    points = _points_mode(world)
+    if points:
+        budget -= ap.XI_PROTECT_RESERVE         # una parte se guarda para subir cláusulas (proteger lo que ya tenemos)
     star_saved = json.loads(store.get("star_plan") or "null")
     if star_saved:           # hay un plan de estrella vigente: su dinero no se toca (ni crédito: dejaría la caja corta cuando llegue el momento de pagar la cláusula)
         budget -= int(star_saved["price"] * 1.01) + 2_000_000
@@ -809,7 +853,7 @@ def _acquire(store: Store, s, api: FantasyAPI, world, extra_reserved: int = 0) -
     hours_left = _hours_to_deadline(world)
     emergency = hours_left is not None and hours_left <= ap.EMERGENCY_H        # con días por delante no se paga una cláusula cara: se puja en el mercado
     moves = ap.clause_moves(world.rival_slots, now, freeze=world.clause_freeze, avoid_team_ids=avoid,
-                            leader_team_id=world.leader_team_id or "", short_positions=short_pos if emergency else frozenset()) + \
+                            leader_team_id=world.leader_team_id or "", short_positions=frozenset((1, 2, 3, 4)) if points else short_pos if emergency else frozenset()) + \
         ap.bid_moves(world.market, skip_player_ids=frozenset(pl.id for pl in incoming) | ({star_mv.player.id} if star_mv else frozenset()))
     trends = {pid: tr for pid, (_, tr) in world.trends.items()}
     # Tendencia de las cláusulas de rivales con precio razonable (no están en `world.trends`).
@@ -820,7 +864,7 @@ def _acquire(store: Store, s, api: FantasyAPI, world, extra_reserved: int = 0) -
             except Exception:
                 pass
     far = hours_left is None or hours_left > ap.NEAR_DEADLINE_H
-    short = set() if far else set(short_pos)
+    short = {1, 2, 3, 4} if points else set() if far else set(short_pos)      # en modo puntos no se descarta a quien baja de valor si puntúa
     leader_players = [sl.player for sl in world.rival_slots if sl.owner_team_id == world.leader_team_id]
     kept = []
     for m in moves:
@@ -833,7 +877,7 @@ def _acquire(store: Store, s, api: FantasyAPI, world, extra_reserved: int = 0) -
         kept.append(m)
     moves = kept
     star_cost = star_mv.cost if star_mv else 0
-    plan = ap.plan_acquisitions(planning_mine, moves, max(0, budget - star_cost), vacated=[p for p in mine if p.id in vacating], needed_positions=frozenset() if far else short_pos, strict_premium=far, form=world.recent_form, max_squad=s.max_squad,
+    plan = ap.plan_acquisitions(planning_mine, moves, max(0, budget - star_cost), vacated=[p for p in mine if p.id in vacating], needed_positions=frozenset() if far and not points else short_pos, strict_premium=far and not points, points_first=points, form=world.recent_form, max_squad=s.max_squad,
                                 rivals=_rival_premium(store, api, world))
     if star_mv:
         plan = [star_mv] + plan
@@ -1320,7 +1364,7 @@ def _resolve_offers(store: Store, s, api: FantasyAPI, world) -> list[str]:
                 cost_basis=None if in_siege else paid.get(pid),
                 injured=sl.player.status.lower() in ap.INJURED, clause=sl.clause, reserve_keeper=reserve_keeper,
                 free_slot=free_slot, trend_d1=trend.d1, exit_mode=exit_flag, exit_late=exit_late, held_days=ages.get(pid),
-                rise_per_day=max(0.0, trend.d3) / 3 / 100, shield_left=_shield_left_cached(api, world, now), star_sale=pid in star_sells,
+                rise_per_day=max(0.0, trend.d3) / 3 / 100, shield_left=_shield_left_cached(api, world, now), star_sale=pid in star_sells, keep_starters=_points_mode(world),
             )
             if store.alert_is_new(f"dec:{o.id}:{decision}", ttl_hours=36):
                 store.log_decision("oferta", sl.player.name, decision, why, ratio=round(o.money / sl.player.market_value, 3),
@@ -2138,6 +2182,7 @@ def _watch_once(store: Store, s) -> str:
     events += sold
     if sold:
         world = _world(api, s, trends=True)
+    events += st("proteger el once", _protect_xi, store, api, world, default=[])
 
     pruned = st("cancelar pujas", _prune_bids, store, api, world, s.lineup_lock_hours, default=[])
     events += pruned

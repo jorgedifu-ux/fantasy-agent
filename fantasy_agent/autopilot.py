@@ -23,6 +23,21 @@ POINT_VALUE_M = 0.30         # lo que vale un punto de jornada (0,1M de premio +
 GAIN_HORIZON = 3             # jornadas durante las que se espera disfrutar de lo que un fichaje suma al once
 RESALE_SPREAD = 0.05         # lo que se pierde al revender (las ofertas medias están ~5% bajo lo que se paga)
 MAX_CLAUSE_RATIO = 1.2       # cláusula "lógica": ≤1.2x el valor de mercado
+# MODO PUNTOS (1/12/2026): con caja ociosa, el dinero ya no es el límite y la liga se gana a puntos. Datos: 279M parados en caja (48% del patrimonio), el once
+# esperado en 49,9 contra 68,6 de Josinho y la portería con dos suplentes de 0,5 pts mientras Oblak (7,5 pts) estaba clausulable a ×1,17. El planificador valoraba
+# cada punto en 0,3M durante 3 jornadas (+7 pts = 6,3M) y rechazaba una prima de 7,5M.
+IDLE_CASH_SHARE = 0.15          # hay «caja ociosa» si la caja es ≥15% del patrimonio…
+IDLE_CASH_MIN = 50_000_000      # …y ≥50M
+POINTS_MIN_GAIN = 1.0           # en modo puntos se ficha todo lo que mejore el once ≥1 pt/jornada (de más a menos eficiente)
+POINTS_SELL_MIN = 1.12          # en modo puntos un titular solo se vende con una oferta excepcional
+KEY_OVERBID = 0.15              # techo de prima en pujas por mejoras de ≥2 pts (Josinho gana ≥10M con p90 ×1,12; Pep p90 ×1,165)
+
+
+def points_mode(cash: int, wealth: int) -> bool:
+    """¿Hay tanta caja parada que lo que falta son puntos, no dinero?"""
+    return cash >= IDLE_CASH_MIN and wealth > 0 and cash / wealth >= IDLE_CASH_SHARE
+
+
 SHORT_CLAUSE_RATIO = 1.35    # si falta cubrir esa posición (sin ella no hay once legal) se admite algo más de prima
 MIN_GAIN = 0.5               # pts/jornada que como mínimo debe sumar una compra
 COMPLETE_XI_BONUS = 15.0     # completar el once pesa más que cualquier fichaje
@@ -635,7 +650,7 @@ PREMIUM_OVERRIDE_GAIN = 3.0
 def plan_acquisitions(
     mine: list[Player], moves: list[Move], budget: int, *,
     form: dict[str, float] | None = None, max_squad: int = 16, rivals: RivalPremium | None = None,
-    vacated: list[Player] | tuple = (), needed_positions: frozenset[int] = frozenset(), strict_premium: bool = False,
+    vacated: list[Player] | tuple = (), needed_positions: frozenset[int] = frozenset(), strict_premium: bool = False, points_first: bool = False,
 ) -> list[Move]:
     """Cartera de compras: en cada paso elige la que más puntos suma por recurso gastado (con
     penalización si alimenta al líder o es venganza), la añade a la plantilla simulada y
@@ -656,15 +671,29 @@ def plan_acquisitions(
         best: tuple[float, Move, float, int] | None = None
         for m in pool:
             gain = squad_value(roster + [m.player], form) - base
-            if gain + m.rival_loss < MIN_GAIN:
+            if gain + m.rival_loss < (POINTS_MIN_GAIN if points_first else MIN_GAIN):
                 continue
-            cost = bid_amount(m.item, gain, rivals, needed=m.player.position_id in needed_positions) if m.kind == "bid" and m.item else m.cost
+            if m.kind == "bid" and m.item:
+                cost = bid_amount(m.item, gain, rivals, needed=m.player.position_id in needed_positions)
+                if points_first and gain >= 2.0:       # mejora de peso: puja para ganar (rivales ganan hasta ×1,12-1,165)
+                    cost = round(bid_floor(m.item) * (1 + min(KEY_OVERBID, max((rivals.p75 - 1) if rivals else 0.12, 0.12))))
+            else:
+                cost = m.cost
             if cost > left:
                 continue
             # Beneficio neto en M: lo que suma al once durante unas jornadas + lo que se revaloriza,
             # menos lo que se pierde de ida y vuelta (prima pagada sobre el valor + margen al revender).
             # Así no se paga un 19% de más (Johnny) por +0,6 pts/jornada.
             cost_m, value = cost / 1_000_000, m.player.market_value
+            if points_first:
+                # Con caja de sobra manda cuántos puntos suma, no lo que cueste: eficiencia = puntos por (precio + 10M), para no gastar en rellenos lo que
+                # pide una mejora grande. Cláusulas hasta ×1,35 (la prima sale del dinero parado).
+                if m.kind == "clause" and value and cost / value > SHORT_CLAUSE_RATIO:
+                    continue
+                eff = (gain + m.rival_loss) / (cost_m + 10.0) * (PENALTY_FACTOR if m.penalized else 1.0)
+                if best is None or eff > best[0]:
+                    best = (eff, m, gain, cost)
+                continue
             premium = max(0.0, cost / value - 1) if value else 0.0
             # La prima alta solo se justifica con una mejora REAL del once: contando como aún presentes a los que se prevé vender (`vacated`), que quizá no se
             # vendan (18/10: Bil Nsongo a ×1,18 se compró por un hueco que dejaría Zabiri, que sigue en la plantilla).
@@ -892,6 +921,31 @@ def seconds_to_daily_offers(now: datetime) -> float | None:
     return (target - n).total_seconds() if target > n else None
 
 
+XI_PROTECT_MIN_XPTS = 4.5       # solo a jugadores que puntúan
+XI_PROTECT_TRIGGER = 1.15       # si su cláusula está por debajo de ×1,15…
+XI_PROTECT_RATIO = 1.25         # …se sube a ×1,25. Datos (7-30/11, jugadores con media ≥5): ≤1,03 clausulados el 31,8% de los días; 1,12-1,30 el 1,1%; >1,30 el 0%
+XI_PROTECT_LEAD_H = 72.0        # se paga cuando se abre o está a ≤3 días de abrirse
+XI_PROTECT_RESERVE = 30_000_000
+
+
+def xi_protection(slot: SquadSlot, mine: list[Player], form: dict[str, float] | None, now: datetime) -> tuple[int, int] | None:
+    """(incremento, coste) para subir la cláusula de un titular a ×1,25, o None si no toca. Cuesta la mitad de lo que sube."""
+    p = slot.player
+    if not p.market_value or p.market_value < 3_000_000 or p.status.lower() in INJURED or not slot.clause:
+        return None
+    if xpts(p, form) < XI_PROTECT_MIN_XPTS or sale_loss(mine, p.id, form) < BENCH_LOSS:
+        return None
+    if slot.clause / p.market_value >= XI_PROTECT_TRIGGER:
+        return None
+    if slot.shielded_until and slot.shielded_until > now:
+        return None
+    opens = slot.clause_locked_until
+    if opens and (opens - now).total_seconds() > XI_PROTECT_LEAD_H * 3600:
+        return None
+    inc = round(p.market_value * XI_PROTECT_RATIO - slot.clause)
+    return (inc, inc // 2) if inc > 0 else None
+
+
 def raise_plan(slot: SquadSlot, mine: list[Player], form: dict[str, float] | None, cash: int, now: datetime, *,
                rise_per_day: float = 0.0, shield_ok: bool = False) -> tuple[int, int] | None:
     """Último recurso para que un rival no se lleve a su valor a un jugador nuestro que importa (o que sube): subir
@@ -999,7 +1053,7 @@ def offer_decision(
     squad_full: bool = False, cost_basis: int | None = None, no_sell: bool = False, liquidity: bool = False,
     injured: bool = False, clause: int = 0, reserve_keeper: bool = False, free_slot: bool = False,
     trend_d1: float | None = None, exit_mode: bool = False, exit_late: bool = False, rise_per_day: float = 0.0, shield_left: bool = True,
-    held_days: float | None = None, star_sale: bool = False,
+    held_days: float | None = None, star_sale: bool = False, keep_starters: bool = False,
 ) -> tuple[str, str]:
     """("accept" | "reject" | "hold", motivo). "hold" = no hacer nada y dejar que caduque.
     `no_sell`: jugador de una operación en curso (bloqueo al líder): no se vende todavía."""
@@ -1021,6 +1075,11 @@ def offer_decision(
         # Se vende para pagar una estrella (`starmode`): el plan ya comprobó que el once mejora sin él. Oferta ≥ ×0,97, sin mirar lo pagado.
         why = "se vende para pagar una estrella (plan del modo estrella)"
         return ("accept", f"{why}: x{ratio:.2f} el valor") if ratio >= STAR_SALE_MIN else ("hold", f"x{ratio:.2f} el valor, exijo x{STAR_SALE_MIN:.2f} ({why})")
+    if keep_starters and loss >= STARTER_LOSS and not injured:
+        # Modo puntos: un titular no se vende «por riesgo de clausulazo». Datos (7-30/11): vender a ×1,01 da lo mismo que cobrar la cláusula (×1,00) pero pierde
+        # los puntos seguro; se protege subiendo su cláusula (`xi_protection`).
+        why = "modo puntos: con caja de sobra no se vende un titular salvo oferta excepcional (se protege subiendo su cláusula)"
+        return ("accept", f"{why}: x{ratio:.2f} el valor") if ratio >= POINTS_SELL_MIN else ("hold", f"x{ratio:.2f} el valor, exijo x{POINTS_SELL_MIN:.2f} ({why})")
     stuck = held_days is not None and held_days >= STUCK_DAYS and cost_basis and value < cost_basis and trend_d7 <= 3.0
     if loss < BENCH_LOSS and clause and value and clause / value > ATTRACTIVE_RATIO and ((trend_d7 < 0 and trend_d3 <= 0) or stuck) and not injured:
         # Peso muerto (8/11, Rafita): no puntúa, su cláusula (×1,19) está por encima de lo que nadie paga —así que «que me paguen la cláusula» no va a pasar— y su
