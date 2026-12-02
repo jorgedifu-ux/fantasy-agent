@@ -30,7 +30,9 @@ IDLE_CASH_SHARE = 0.15          # hay «caja ociosa» si la caja es ≥15% del p
 IDLE_CASH_MIN = 50_000_000      # …y ≥50M
 POINTS_MIN_GAIN = 1.0           # en modo puntos se ficha todo lo que mejore el once ≥1 pt/jornada (de más a menos eficiente)
 POINTS_SELL_MIN = 1.12          # en modo puntos un titular solo se vende con una oferta excepcional
-KEY_OVERBID = 0.15              # techo de prima en pujas por mejoras de ≥2 pts (Josinho gana ≥10M con p90 ×1,12; Pep p90 ×1,165)
+KEY_OVERBID = 0.12              # prima en pujas por mejoras de ≥2 pts cuando el anuncio ya tiene pujas (Josinho gana ≥10M con p90 ×1,12)
+KEY_UNCONTESTED_PREMIUM = 0.06  # sin pujas aún: ×1,06 (las pujas ganadas de ≥10M por Josinho: mediana ×1,00, p75 ×1,059; Aleix p75 ×1,086)
+POINTS_MAX_COST_PER_PT = 20.0   # M€ por punto/jornada que suma (precio + prima). Frontera de eficiencia del mercado: 30–60M ≈21M por punto extra; 60–100M ≈41M (tramo malo)
 
 
 def points_mode(cash: int, wealth: int) -> bool:
@@ -675,8 +677,8 @@ def plan_acquisitions(
                 continue
             if m.kind == "bid" and m.item:
                 cost = bid_amount(m.item, gain, rivals, needed=m.player.position_id in needed_positions)
-                if points_first and gain >= 2.0:       # mejora de peso: puja para ganar (rivales ganan hasta ×1,12-1,165)
-                    cost = round(bid_floor(m.item) * (1 + min(KEY_OVERBID, max((rivals.p75 - 1) if rivals else 0.12, 0.12))))
+                if points_first and gain >= 2.0:       # mejora de peso: ×1,12 si ya hay pujas (competencia), ×1,06 si no (1/12: se pagó ×1,12 a todo y Isco costó 11,3M de prima)
+                    cost = round(bid_floor(m.item) * (1 + (KEY_OVERBID if m.item.bids > 0 else KEY_UNCONTESTED_PREMIUM)))
             else:
                 cost = m.cost
             if cost > left:
@@ -690,6 +692,8 @@ def plan_acquisitions(
                 # pide una mejora grande. Cláusulas hasta ×1,35 (la prima sale del dinero parado).
                 if m.kind == "clause" and value and cost / value > SHORT_CLAUSE_RATIO:
                     continue
+                if cost_m / max(gain + m.rival_loss, 0.1) > POINTS_MAX_COST_PER_PT:
+                    continue     # demasiado caro por punto (Isco: 104M por +3,4 pts = 30,6M/pt)
                 eff = (gain + m.rival_loss) / (cost_m + 10.0) * (PENALTY_FACTOR if m.penalized else 1.0)
                 if best is None or eff > best[0]:
                     best = (eff, m, gain, cost)

@@ -78,3 +78,28 @@ class Protection(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CostDiscipline(unittest.TestCase):
+    """2/12: Isco (104M, +3,4 pts, ×1,12 sin competencia) fue un exceso; Kang-In Lee (60M, +4,5) y Oblak (50,7M, +7) están en frontera."""
+
+    def item(self, p, bids=0):
+        from fantasy_agent.models import MarketItem
+        return MarketItem(player=p, price=p.market_value, expires=NOW, seller="LaLiga", bids=bids, market_id="m" + p.id)
+
+    def plan(self, p, bids=0):
+        mv = ap.bid_moves([self.item(p, bids)])
+        return ap.plan_acquisitions(squad(), mv, 300_000_000, max_squad=23, points_first=True)
+
+    def test_a_poor_value_signing_is_skipped(self):
+        # un centrocampista de 6,7 pts a 92M sobre un once que ya rinde ~5: sube poco por muchísimo dinero
+        self.assertEqual(self.plan(pl("isco", 3, 6.7, 92_000_000)), [])
+
+    def test_an_efficient_one_is_bought_with_a_small_premium_if_uncontested(self):
+        got = self.plan(pl("gk", 1, 7.5, 40_000_000))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].cost, round(40_000_000 * 1.06))
+
+    def test_the_premium_is_higher_when_there_are_already_bids(self):
+        got = self.plan(pl("gk", 1, 7.5, 40_000_000), bids=2)
+        self.assertEqual(got[0].cost, round(40_000_000 * 1.12))
